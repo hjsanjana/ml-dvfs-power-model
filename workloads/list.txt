@@ -1,0 +1,16 @@
+int_mix
+fp_poly
+divide
+branchy
+chase_l2
+chase_l3
+chase_dram
+stream
+lookup
+crc
+matmul_small
+matmul_large
+sort
+phase_int_mem
+phase_fp_stream
+phase_branch_lookup

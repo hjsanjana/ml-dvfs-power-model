@@ -1,0 +1,83 @@
+name: ci
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  smoke:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Packages
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq build-essential cmake git python3 python3-dev zlib1g-dev libbz2-dev \
+            libsqlite3-dev liblzma-dev pkgconf libglib2.0-dev ninja-build python3-venv
+
+      - name: Restore Sniper
+        id: sniper
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/sniper
+          key: sniper-${{ hashFiles('scripts/build_sniper.sh') }}
+
+      - name: Build Sniper
+        if: steps.sniper.outputs.cache-hit != 'true'
+        run: scripts/build_sniper.sh ~/sniper
+
+      - name: Save Sniper
+        if: steps.sniper.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/sniper
+          key: sniper-${{ hashFiles('scripts/build_sniper.sh') }}
+
+      - name: Build workloads
+        run: make -C workloads
+
+      - name: Smoke simulation
+        run: |
+          echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope
+          for f in 1.2:0.85 2.66:1.2; do
+            d=runs/smoke-${f%:*}
+            time ~/sniper/run-sniper -n 1 -c gainestown --roi \
+              -g perf_model/core/frequency=2.66 -g "perf_model/core/frequency[]=${f%:*}" \
+              -g power/vdd=1.2 -g "power/vdd[]=${f#*:}" \
+              -s stop-by-icount:6000000 -s periodicins-stats:2000000 \
+              -d $d -- build/work phase_int_mem
+            find $d -maxdepth 2 | head -40
+          done
+
+      - name: Inspect statistics and McPAT output
+        run: |
+          cat > /tmp/inspect.py <<'PY'
+          import os, sys, subprocess, sqlite3, glob
+          sys.path.insert(0, os.path.expanduser('~/sniper/tools'))
+          import sniper_lib
+          for d in sorted(glob.glob('runs/smoke-*')):
+              r = sniper_lib.resolve_resultsdir(d)
+              db = sqlite3.connect(os.path.join(r, 'sim.stats.sqlite3'))
+              marks = [x[0] for x in db.execute('select prefixname from prefixes order by prefixid')]
+              print(d, marks)
+              a, b = [m for m in marks if m.startswith('periodicins-')][:2]
+              s = sniper_lib.get_results(resultsdir=d, partial=(a, b))['results']
+              if d.endswith('1.2'):
+                  for k in sorted(s):
+                      print(k, str(s[k])[:60])
+              for k in ('performance_model.instruction_count', 'performance_model.elapsed_time'):
+                  print(k, s[k])
+              t = subprocess.run([os.path.expanduser('~/sniper/tools/mcpat.py'), '-d', d, '--partial=%s:%s' % (a, b),
+                                  '-o', d + '/p', '--no-graph'], capture_output=True, text=True)
+              print(t.returncode, t.stdout[-3000:], t.stderr[-2000:])
+              ns = {}
+              exec(open(d + '/p.py').read(), ns)
+              p = ns['power']
+              print(list(p))
+              for k, v in p.items():
+                  v = v[0] if isinstance(v, list) else v
+                  print(k, {n: v[n] for n in v if n in ('Runtime Dynamic', 'Subthreshold Leakage', 'Gate Leakage', 'Subthreshold Leakage with power gating')})
+          PY
+          time python3 /tmp/inspect.py
