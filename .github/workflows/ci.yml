@@ -46,6 +46,7 @@ jobs:
         timeout-minutes: 20
         run: |
           echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope
+          mkdir -p runs
           for f in 1.2:0.85 2.66:1.2; do
             d=runs/smoke-${f%:*}
             SECONDS=0
