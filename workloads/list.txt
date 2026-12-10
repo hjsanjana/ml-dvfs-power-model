@@ -1,16 +1,16 @@
-int_mix
-fp_poly
-divide
-branchy
-chase_l2
-chase_l3
-chase_dram
-stream
-lookup
-crc
-matmul_small
-matmul_large
-sort
-phase_int_mem
-phase_fp_stream
-phase_branch_lookup
+int_mix 250
+fp_poly 200
+divide 375
+branchy 375
+chase_l2 500
+chase_l3 500
+chase_dram 625
+stream 333
+lookup 660
+crc 620
+matmul_small 110
+matmul_large 10
+sort 58
+phase_int_mem 790
+phase_fp_stream 308
+phase_branch_lookup 692

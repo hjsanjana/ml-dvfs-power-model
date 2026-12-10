@@ -3,10 +3,11 @@
  * from pure arithmetic, where speed scales with clock frequency, to pointer
  * chasing through DRAM, where it barely does.
  *
- *   work <name> [rounds]
+ *   work <name> <rounds>
  *
  * Data is set up first; the simulated region of interest starts afterwards.
- * Each kernel runs until the simulator's instruction limit (or `rounds`).
+ * workloads/list.txt gives the rounds that make each kernel run about
+ * 30 million instructions (10 million for the very slow DRAM chase).
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -160,11 +161,11 @@ static uint64_t crc(const uint8_t *buf, size_t mask, size_t *at, unsigned n)
     return c;
 }
 
-static uint64_t matmul(const double *a, const double *b, double *c, int n, int block, int *row)
+static uint64_t matmul(const double *a, const double *b, double *c, int n, int block, int rows, int *row)
 {
-    /* one row block per call */
+    /* a few rows per call */
     int i0 = *row;
-    for (int i = i0; i < i0 + 4 && i < n; i++)
+    for (int i = i0; i < i0 + rows && i < n; i++)
         for (int jj = 0; jj < n; jj += block)
             for (int kk = 0; kk < n; kk += block)
                 for (int j = jj; j < jj + block && j < n; j++) {
@@ -173,7 +174,7 @@ static uint64_t matmul(const double *a, const double *b, double *c, int n, int b
                         t += a[i * n + k] * b[k * n + j];
                     c[i * n + j] += t;
                 }
-    *row = (i0 + 4) % n;
+    *row = (i0 + rows) % n;
     return (uint64_t)c[i0 * n];
 }
 
@@ -193,12 +194,12 @@ static uint64_t sort_some(uint32_t *v, size_t n)
 
 int main(int argc, char **argv)
 {
-    if (argc < 2) {
-        fprintf(stderr, "usage: %s <workload> [rounds]\n", argv[0]);
+    if (argc != 3) {
+        fprintf(stderr, "usage: %s <workload> <rounds>\n", argv[0]);
         return 2;
     }
     const char *w = argv[1];
-    long rounds = argc > 2 ? atol(argv[2]) : 1000000;
+    long rounds = atol(argv[2]);
     uint64_t s = 1;
     node_t *small = NULL, *big = NULL;
     double *x = NULL, *y = NULL, *z = NULL;
@@ -236,8 +237,6 @@ int main(int argc, char **argv)
 
     SimRoiStart();
     for (long r = 0; r < rounds; r++) {
-        /* phase workloads switch behaviour every few million instructions */
-        int phase = (r / 40) & 1;
         if (IS("int_mix"))
             s += int_mix(s, 10000);
         else if (IS("fp_poly"))
@@ -257,21 +256,19 @@ int main(int argc, char **argv)
         else if (IS("crc"))
             s += crc(bytes, MI - 1, &at, 3000);
         else if (IS("matmul_small"))
-            s += matmul(x, y, z, n, 32, &row);
+            s += matmul(x, y, z, n, 32, 4, &row);
         else if (IS("matmul_large"))
-            s += matmul(x, y, z, n, n, &row);
+            s += matmul(x, y, z, n, n, 1, &row);
         else if (IS("sort"))
             s += sort_some(keys, 2 * KI);
-        else if (IS("phase_int_mem")) {
-            /* a memory instruction costs far more time than an ALU one */
-            if (phase)
-                s += chase(&big, 2000);
-            else
-                s += int_mix(s, 10000);
-        } else if (IS("phase_fp_stream"))
-            s += phase ? triad(x, y, z, &at, len, 10000) : fp_poly(s, 8000);
+        /* phase workloads alternate between two behaviours, each lasting a
+           few million instructions: <rounds of the first> out of <period> */
+        else if (IS("phase_int_mem"))
+            s += (r % 158 < 33) ? int_mix(s, 10000) : chase(&big, 5000);
+        else if (IS("phase_fp_stream"))
+            s += (r % 77 < 33) ? fp_poly(s, 8000) : triad(x, y, z, &at, len, 10000);
         else if (IS("phase_branch_lookup"))
-            s = phase ? lookups(table, 4 * MI - 1, s, 4000) : branchy(s, 4000);
+            s = (r % 173 < 63) ? branchy(s, 4000) : lookups(table, 4 * MI - 1, s, 4000);
         else {
             fprintf(stderr, "unknown workload %s\n", w);
             return 2;
