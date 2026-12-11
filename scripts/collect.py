@@ -12,16 +12,13 @@ import re
 import sqlite3
 import subprocess
 import sys
-import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 from vf_points import UNCORE_GHZ, UNCORE_V, VF
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SLICE = 1_000_000
-# Sniper's McPAT keeps a cache of its circuit-level results on disk that is not
-# safe to write from several processes: run in parallel it crashes.
-MCPAT_LOCK = threading.Lock()
 
 # column name -> Sniper statistic
 COUNTERS = {
@@ -84,10 +81,9 @@ def measure(a, d, i, pair):
         row[col] = int(v[0] if isinstance(v, list) else v)
 
     out = os.path.join(d, f"power{i}")
-    with MCPAT_LOCK:
-        p = subprocess.run([os.path.join(a.sniper, "tools", "mcpat.py"), "-d", d,
-                            f"--partial={pair[0]}:{pair[1]}", "-o", out, "--no-graph", "--no-text"],
-                           capture_output=True, text=True, timeout=900)
+    p = subprocess.run([sys.executable, os.path.join(ROOT, "scripts", "mcpat_plain.py"),
+                        a.sniper, d, pair[0], pair[1], out],
+                       capture_output=True, text=True, timeout=1800)
     if p.returncode:
         raise RuntimeError(f"McPAT failed on {d} slice {i}\n{p.stderr[-2000:]}")
     ns = {}
@@ -99,23 +95,6 @@ def measure(a, d, i, pair):
     row["p_leakage_w"] = leak(chip)
     row["p_dram_w"] = dram["Runtime Dynamic"] + leak(dram)
     return row
-
-
-def check_against_uncached(a, xml):
-    """The cached McPAT must report exactly what the plain one does."""
-    sys.path.insert(0, os.path.join(a.sniper, "tools"))
-    import mcpat
-    env = dict(os.environ, LD_LIBRARY_PATH=mcpat.mcpat_path())
-    results = []
-    for binary in (mcpat.mcpat_bin(), os.path.join(mcpat.mcpat_path(), "mcpat-1.0")):
-        p = subprocess.run([binary, "-print_level", "5", "-opt_for_clk", "1", "-infile", xml],
-                           capture_output=True, text=True, env=env, timeout=1800, check=True)
-        chip = p.stdout[p.stdout.index("Processor:"):].split("*" * 20)[0]
-        results.append([float(v) for v in re.findall(r"(?:Leakage|Runtime Dynamic)[^=\n]*= ([\d.e+-]+) W", chip)])
-    cached, plain = results
-    if not cached or len(cached) != len(plain) or any(abs(x - y) > 1e-3 * max(abs(y), 1e-3) for x, y in zip(cached, plain)):
-        raise RuntimeError(f"cached and plain McPAT disagree on {xml}: {cached} vs {plain}")
-    print(f"cached McPAT matches plain McPAT ({len(plain)} chip power figures)")
 
 
 def main():
@@ -135,13 +114,18 @@ def main():
         rows = []
         for (name, _), (d, checksum) in zip(work, sims):
             pairs = slices(a, d)
+            t0 = time.time()
             got = list(pool.map(lambda ip: measure(a, d, *ip), enumerate(pairs)))
             for i, r in enumerate(got):
                 rows.append({"workload": name, "freq_ghz": a.freq, "vdd": VF[a.freq],
                              "slice": i, "checksum": checksum, **r})
+            if name == "int_mix":
+                # every slice does the same work, so McPAT must give the same power
+                dyn = [r["p_dynamic_w"] for r in got]
+                if max(dyn) > 1.02 * min(dyn):
+                    raise RuntimeError(f"identical slices, different power: {min(dyn):.2f} to {max(dyn):.2f} W")
             t = sum(r["time_fs"] for r in got) * 1e-15
-            print(f"{name:20s} {len(got):3d} slices  {t * 1000:8.2f} ms simulated", flush=True)
-    check_against_uncached(a, os.path.join(sims[-1][0], "power0.xml"))
+            print(f"{name:20s} {len(got):3d} slices  {t * 1000:8.2f} ms simulated  (McPAT {time.time() - t0:.0f} s)", flush=True)
     os.makedirs(os.path.dirname(os.path.abspath(a.out)), exist_ok=True)
     with open(a.out, "w", newline="") as f:
         w = csv.DictWriter(f, fieldnames=list(rows[0]))
