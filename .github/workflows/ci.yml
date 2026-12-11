@@ -58,3 +58,38 @@ jobs:
         with:
           name: data-${{ matrix.freq }}
           path: data/
+
+  analyze:
+    needs: simulate
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - run: pip install -r requirements.txt
+
+      - name: Unit tests
+        run: python -m unittest tests/test_governor.py
+
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: data-*
+          path: data-fresh
+          merge-multiple: true
+
+      - name: Fresh simulation agrees with the committed data
+        run: python scripts/compare.py data data-fresh
+
+      - name: Train, evaluate, run DVFS
+        run: |
+          python scripts/evaluate.py --data data-fresh --out results-fresh
+          cat results-fresh/summary.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: results
+          path: results-fresh/

@@ -15,7 +15,7 @@ import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from vf_points import UNCORE_GHZ, UNCORE_V, VF
+from vf_points import VF
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SLICE = 1_000_000
@@ -48,10 +48,8 @@ def simulate(a, name, rounds):
     d = os.path.join(ROOT, "runs", f"{name}-{a.freq}")
     cmd = [os.path.join(a.sniper, "run-sniper"), "-n", "1", "-c", "gainestown",
            "--roi", "--no-cache-warming",
-           "-g", f"perf_model/core/frequency={UNCORE_GHZ}",
-           "-g", f"perf_model/core/frequency[]={a.freq}",
-           "-g", f"power/vdd={UNCORE_V}",
-           "-g", f"power/vdd[]={VF[a.freq]}",
+           "-g", f"perf_model/core/frequency={a.freq}",
+           "-g", f"power/vdd={VF[a.freq]}",
            "-s", f"periodicins-stats:{SLICE}",
            "-d", d, "--", os.path.join(ROOT, "build", "work"), name, str(rounds)]
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=2400)
