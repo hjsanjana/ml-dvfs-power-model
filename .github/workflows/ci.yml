@@ -2,12 +2,18 @@ name: ci
 
 on:
   push:
+    paths-ignore: ['**.md', 'results/**']
+  pull_request:
   workflow_dispatch:
 
 jobs:
-  smoke:
+  simulate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        freq: ['1.2', '1.6', '2.0', '2.4', '2.66']
     steps:
       - uses: actions/checkout@v4
 
@@ -33,6 +39,7 @@ jobs:
       - name: Save Sniper
         if: steps.sniper.outputs.cache-hit != 'true'
         uses: actions/cache/save@v4
+        continue-on-error: true
         with:
           path: |
             ~/sniper
@@ -42,52 +49,12 @@ jobs:
       - name: Build workloads
         run: make -C workloads
 
-      - name: Smoke simulation
-        timeout-minutes: 20
+      - name: Simulate all workloads at ${{ matrix.freq }} GHz
         run: |
           echo 0 | sudo tee /proc/sys/kernel/yama/ptrace_scope
-          mkdir -p runs
-          for f in 1.2:0.85 2.66:1.2; do
-            d=runs/smoke-${f%:*}
-            SECONDS=0
-            timeout 500 ~/sniper/run-sniper -n 1 -c gainestown --roi --no-cache-warming \
-              -g perf_model/core/frequency=2.66 -g "perf_model/core/frequency[]=${f%:*}" \
-              -g power/vdd=1.2 -g "power/vdd[]=${f#*:}" \
-              -s periodicins-stats:1000000 \
-              -d $d -- "$PWD/build/work" phase_int_mem 790 > $d.log 2>&1 || { tail -40 $d.log; exit 1; }
-            echo "wall seconds: $SECONDS"
-            grep -E "Simulated|Simulation speed|checksum" $d.log
-          done
+          python3 scripts/collect.py --freq ${{ matrix.freq }} --sniper ~/sniper --out data/f${{ matrix.freq }}.csv
 
-      - name: Inspect statistics and McPAT output
-        run: |
-          cat > /tmp/inspect.py <<'PY'
-          import os, sys, subprocess, sqlite3, glob
-          sys.path.insert(0, os.path.expanduser('~/sniper/tools'))
-          import sniper_lib
-          for d in sorted(glob.glob('runs/smoke-*')):
-              r = sniper_lib.resolve_resultsdir(d)
-              db = sqlite3.connect(os.path.join(r, 'sim.stats.sqlite3'))
-              marks = [x[0] for x in db.execute('select prefixname from prefixes order by prefixid')]
-              print(d, marks)
-              a, b = [m for m in marks if m.startswith('periodicins-')][:2]
-              s = sniper_lib.get_results(resultsdir=d, partial=(a, b))['results']
-              if d.endswith('1.2'):
-                  for k in sorted(s):
-                      print(k, str(s[k])[:60])
-              ps = [m for m in marks if m.startswith('periodicins-')]
-              for a2, b2 in list(zip(ps, ps[1:]))[:40]:
-                  q = sniper_lib.get_results(resultsdir=d, partial=(a2, b2))['results']
-                  print(b2, q['performance_model.instruction_count'], q['performance_model.elapsed_time'])
-              t = subprocess.run([os.path.expanduser('~/sniper/tools/mcpat.py'), '-d', d, '--partial=%s:%s' % (a, b),
-                                  '-o', d + '/p', '--no-graph'], capture_output=True, text=True)
-              print(t.returncode, t.stdout[-3000:], t.stderr[-2000:])
-              ns = {}
-              exec(open(d + '/p.py').read(), ns)
-              p = ns['power']
-              print(list(p))
-              for k, v in p.items():
-                  v = v[0] if isinstance(v, list) else v
-                  print(k, {n: v[n] for n in v if n in ('Runtime Dynamic', 'Subthreshold Leakage', 'Gate Leakage', 'Subthreshold Leakage with power gating')})
-          PY
-          time python3 /tmp/inspect.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: data-${{ matrix.freq }}
+          path: data/
