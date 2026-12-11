@@ -156,6 +156,11 @@ CI does all of this on every code change: it builds Sniper, simulates all 80
 program and speed combinations, checks the result against the committed data, and
 reruns the evaluation.
 
+A fresh simulation is not bit-identical: in one CI run it matched the committed
+data within 0.15%, and retraining on it moved the Random Forest's error from 6.6%
+to 6.8% and the energy saved under the slowdown limit from 9.6% to 9.2%. Read the
+headline figures as good to about half a point.
+
 ## Checks, and one trap
 
 - A program must print the same result at every clock speed.
